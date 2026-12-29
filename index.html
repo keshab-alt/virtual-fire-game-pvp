@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>AR Laser Tag PvP</title>
+<style>
+  :root {
+    --bg: #070b0f;
+    --panel: rgba(11, 17, 23, 0.86);
+    --line: rgba(45, 212, 234, 0.28);
+    --cyan: #2dd4ea;
+    --red: #ff3b5c;
+    --amber: #ffb020;
+    --green: #38f29c;
+    --text: #e9f6fa;
+    --muted: #8aa2ad;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* Full-screen camera AR stage */
+  #stage {
+    position: fixed; inset: 0; overflow: hidden; background:
+      radial-gradient(circle at 50% 45%, #12212b 0%, #070b0f 75%);
+  }
+  #cam {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+    display: none;
+  }
+  #cam.mirror { transform: scaleX(-1); }
+  #fx {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4;
+  }
+  .scanlines {
+    position: absolute; inset: 0; pointer-events: none; z-index: 2;
+    background: repeating-linear-gradient(0deg, rgba(255,255,255,0.025) 0 1px, transparent 1px 4px);
+  }
+  #hitFlash {
+    position: absolute; inset: 0; pointer-events: none; z-index: 6; opacity: 0;
+    background: radial-gradient(circle, rgba(255,59,92,0.0) 25%, rgba(255,59,92,0.65) 100%);
+    transition: opacity 120ms ease-out;
+  }
+  #shieldTint {
+    position: absolute; inset: 0; pointer-events: none; z-index: 5; opacity: 0;
+    border: 6px solid var(--cyan);
+    box-shadow: inset 0 0 42px rgba(45,212,234,0.45);
+    transition: opacity 180ms ease;
+  }
+
+  /* Lobby / End overlays */
+  .overlay {
+    position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 20px;
+    background: rgba(7, 11, 15, 0.92); backdrop-filter: blur(8px);
+    overflow-y: auto;
+  }
+  .hidden { display: none !important; }
+  .card {
+    width: 100%; max-width: 400px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 16px; padding: 22px;
+  }
+  .eyebrow { font-size: 11px; letter-spacing: 0.14em; color: var(--cyan); margin: 0 0 6px; }
+  h1 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .sub { font-size: 13px; color: var(--muted); margin: 0 0 18px; line-height: 1.45; }
+  label { display: block; font-size: 11px; color: var(--muted); margin: 10px 0 5px; letter-spacing: 0.08em; }
+  input {
+    width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #243640;
+    background: #0a1116; color: var(--text); font-size: 15px; outline: none;
+  }
+  input:focus { border-color: var(--cyan); }
+  .swatches { display: flex; gap: 10px; margin-top: 6px; }
+  .swatch {
+    width: 34px; height: 34px; border-radius: 50%; border: 2px solid transparent; cursor: pointer;
+  }
+  .swatch.active { border-color: #fff; box-shadow: 0 0 12px currentColor; }
+  .tabs { display: flex; gap: 8px; margin: 14px 0 12px; }
+  .tab {
+    flex: 1; padding: 9px; border-radius: 10px; border: 1px solid #243640;
+    background: transparent; color: var(--muted); font-weight: 600; font-size: 13px; cursor: pointer;
+  }
+  .tab.active { border-color: var(--cyan); color: var(--cyan); background: rgba(45,212,234,0.1); }
+  .btn {
+    width: 100%; margin-top: 14px; padding: 14px; border-radius: 12px; border: none;
+    background: var(--cyan); color: #05161a; font-weight: 800; font-size: 15px; cursor: pointer;
+  }
+  .btn.secondary {
+    background: transparent; color: var(--text); border: 1px solid #28404c; font-weight: 600;
+  }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .err { color: var(--red); font-size: 12px; margin: 10px 0 0; text-align: center; }
+  .codeBox {
+    font-size: 40px; font-weight: 800; letter-spacing: 0.25em; color: var(--cyan);
+    text-align: center; padding: 18px 0; border: 1px solid var(--cyan); border-radius: 12px;
+    background: rgba(45,212,234,0.08); margin: 12px 0;
+  }
+  .statusPill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px;
+    padding: 4px 10px; border-radius: 999px; border: 1px solid #243640; color: var(--muted);
+  }
+
+  /* Live AR HUD */
+  #hud {
+    position: fixed; inset: 0; z-index: 10; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: max(12px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
+  }
+  .hudTop { display: flex; gap: 10px; align-items: stretch; }
+  .hpCard {
+    flex: 1; background: rgba(7, 11, 15, 0.72); border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 12px; padding: 8px 10px; backdrop-filter: blur(4px);
+  }
+  .hpRow { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; margin-bottom: 5px; }
+  .hpTrack { height: 8px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .hpFill { height: 100%; border-radius: 999px; transition: width 160ms ease-out; }
+  .timerBadge {
+    min-width: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: rgba(7, 11, 15, 0.8); border: 1px solid var(--line); border-radius: 12px; padding: 4px 8px;
+  }
+  .timerVal { font-size: 20px; font-weight: 800; line-height: 1; }
+  .timerSub { font-size: 9px; color: var(--muted); letter-spacing: 0.08em; margin-top: 2px; }
+
+  .hudControlsTop {
+    display: flex; justify-content: space-between; align-items: center; margin-top: 8px; pointer-events: auto;
+  }
+  .miniBtn {
+    background: rgba(7, 11, 15, 0.72); color: var(--text); border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 999px; padding: 6px 12px; font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+
+  /* Bottom AR trigger dock */
+  .hudBottom { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  .ammoRow { display: flex; gap: 6px; align-items: center; }
+  .cell {
+    width: 24px; height: 8px; border-radius: 3px; background: var(--cyan);
+    box-shadow: 0 0 8px rgba(45,212,234,0.65); transition: opacity 120ms;
+  }
+  .cell.empty { background: rgba(255,255,255,0.16); box-shadow: none; }
+  .actionBar {
+    width: 100%; max-width: 420px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; pointer-events: auto;
+  }
+  .sideAction {
+    flex: 1; height: 58px; border-radius: 16px; border: 1px solid var(--line);
+    background: rgba(7, 11, 15, 0.8); color: var(--text); font-weight: 800; font-size: 12px;
+    letter-spacing: 0.06em; cursor: pointer; backdrop-filter: blur(4px);
+  }
+  .sideAction:disabled { opacity: 0.45; }
+  #fireBtn {
+    width: 92px; height: 92px; border-radius: 50%; border: 3px solid var(--cyan);
+    background: radial-gradient(circle, rgba(45,212,234,0.38) 0%, rgba(7,11,15,0.88) 72%);
+    color: #fff; font-weight: 900; font-size: 15px; letter-spacing: 0.08em;
+    box-shadow: 0 0 28px rgba(45,212,234,0.45); cursor: pointer;
+    transition: transform 60ms ease;
+  }
+  #fireBtn:active { transform: scale(0.92); }
+  #fireBtn.locked {
+    border-color: var(--red);
+    background: radial-gradient(circle, rgba(255,59,92,0.5) 0%, rgba(7,11,15,0.88) 72%);
+    box-shadow: 0 0 32px rgba(255,59,92,0.75);
+  }
+
+  /* Floating damage toast */
+  #toast {
+    position: fixed; left: 50%; top: 34%; transform: translate(-50%, -50%);
+    z-index: 12; pointer-events: none; font-weight: 900; font-size: 24px;
+    letter-spacing: 0.04em; text-shadow: 0 2px 14px rgba(0,0,0,0.85);
+    opacity: 0; transition: opacity 150ms ease, transform 250ms ease;
+  }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <video id="cam" autoplay playsinline muted></video>
+    <div class="scanlines"></div>
+    <canvas id="fx"></canvas>
+    <div id="shieldTint"></div>
+    <div id="hitFlash"></div>
+  </div>
+  <div id="toast" class="mono"></div>
+
+  <!-- Live Game HUD -->
+  <div id="hud" class="hidden">
+    <div>
+      <div class="hudTop">
+        <div class="hpCard">
+          <div class="hpRow"><span id="p0Name">YOU</span><span id="p0Hp" class="mono">100</span></div>
+          <div class="hpTrack"><div id="p0Bar" class="hpFill" style="width:100%; background:var(--cyan)"></div></div>
+        </div>
+        <div class="timerBadge">
+          <div id="timerVal" class="timerVal mono">90</div>
+          <div id="roomTag" class="timerSub mono">SOLO</div>
+        </div>
+        <div class="hpCard">
+          <div class="hpRow"><span id="p1Name">TARGET</span><span id="p1Hp" class="mono">100</span></div>
+          <div class="hpTrack"><div id="p1Bar" class="hpFill" style="width:100%; background:var(--red)"></div></div>
+        </div>
+      </div>
+      <div class="hudControlsTop">
+        <button id="flipBtn" class="miniBtn mono" type="button">FLIP CAM</button>
+        <span id="lockStatus" class="statusPill mono">SCANNING…</span>
+        <button id="quitBtn" class="miniBtn mono" type="button">EXIT</button>
+      </div>
+    </div>
+
+    <div class="hudBottom">
+      <div class="ammoRow" id="ammoRow"></div>
+      <div class="actionBar">
+        <button id="shieldBtn" class="sideAction mono" type="button">SHIELD<br><span style="font-size:10px;color:var(--muted)">READY</span></button>
+        <button id="fireBtn" class="mono" type="button">FIRE</button>
+        <button id="reloadBtn" class="sideAction mono" type="button">RELOAD<br><span style="font-size:10px;color:var(--muted)">6 / 6</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lobby Overlay -->
+  <div id="lobbyOverlay" class="overlay">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <p class="eyebrow mono">AR FACE / BODY PVP</p>
+        <span id="connPill" class="statusPill mono">● CONNECTING</span>
+      </div>
+      <h1>AR Laser Tag</h1>
+      <p class="sub">
+        Aim your camera at a real person's face or body to lock on, then blast them.
+        Real-time simultaneous 1v1 duels with shield, reload &amp; hit vibration.
+      </p>
+
+      <label class="mono">YOUR CALLSIGN</label>
+      <input id="nameInput" maxlength="16" value="Ghost" />
+
+      <label class="mono">LASER COLOR</label>
+      <div class="swatches" id="swatches"></div>
+
+      <div class="tabs">
+        <button class="tab active" id="tabCreate" type="button">Create Room</button>
+        <button class="tab" id="tabJoin" type="button">Join Room</button>
+      </div>
+
+      <div id="joinBox" class="hidden">
+        <label class="mono">4-CHAR ROOM CODE</label>
+        <input id="codeInput" maxlength="5" placeholder="A7K2" style="text-align:center;font-size:22px;letter-spacing:0.22em;" class="mono" />
+      </div>
+
+      <button id="startOnlineBtn" class="btn" type="button">Create PvP Room</button>
+      <button id="soloBtn" class="btn secondary" type="button">Solo AR Test (1 Phone)</button>
+      <p id="lobbyErr" class="err"></p>
+    </div>
+  </div>
+
+  <!-- Waiting Room Overlay -->
+  <div id="waitOverlay" class="overlay hidden">
+    <div class="card" style="text-align:center;">
+      <p class="eyebrow mono">WAITING FOR OPPONENT</p>
+      <h1 style="font-size:22px;">Share This Code</h1>
+      <div id="waitCode" class="codeBox mono">----</div>
+      <p class="sub">Match starts live the second Player 2 joins from their phone.</p>
+      <button id="copyCodeBtn" class="btn" type="button">Copy Room Code</button>
+      <button id="cancelWaitBtn" class="btn secondary" type="button">Cancel</button>
+    </div>
+  </div>
+
+  <!-- Match End Overlay -->
+  <div id="endOverlay" class="overlay hidden">
+    <div class="card" style="text-align:center;">
+      <p class="eyebrow mono">ROUND OVER</p>
+      <h1 id="winnerTitle">Victory!</h1>
+      <p id="winnerSub" class="sub"></p>
+      <button id="rematchBtn" class="btn" type="button">Rematch</button>
+      <button id="homeBtn" class="btn secondary" type="button">Back to Lobby</button>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const COLORS = ['#2dd4ea', '#ff3b5c', '#38f29c', '#ffb020', '#a855f7'];
+  let myColor = COLORS[0];
+  let mode = 'create'; // create | join
+  let isSolo = false;
+  let facingMode = 'environment'; // rear camera by default for chasing friends
+  let ws = null;
+  let myIndex = 0;
+  let room = null;
+  let pingMs = null;
+
+  // Combat state
+  const MAX_AMMO = 6;
+  let ammo = MAX_AMMO;
+  let reloading = false;
+  let shieldReadyAt = 0;
+  let soloHp = [100, 100];
+  let soloTime = 90;
+  let soloTimer = null;
+
+  // Lock-on tracking state
+  let lockTarget = null; // { x, y, w, h, zone: 'head'|'body', source: 'face'|'motion', locked: bool }
+  let activeBeam = null; // { toX, toY, color, hit, expiresAt }
+  let prevFrame = null;
+  let lastLockSound = 0;
+
+  // Elements
+  const cam = document.getElementById('cam');
+  const fx = document.getElementById('fx');
+  const ctx = fx.getContext('2d');
+  const off = document.createElement('canvas');
+  off.width = 160; off.height = 120;
+  const offCtx = off.getContext('2d', { willReadFrequently: true });
+
+  const $ = (id) => document.getElementById(id);
+
+  // Build color swatches
+  const swWrap = $('swatches');
+  COLORS.forEach((hex, idx) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch' + (idx === 0 ? ' active' : '');
+    b.style.background = hex;
+    b.style.color = hex;
+    b.onclick = () => {
+      myColor = hex;
+      document.querySelectorAll('.swatch').forEach((el) => el.classList.remove('active'));
+      b.classList.add('active');
+    };
+    swWrap.appendChild(b);
+  });
+
+  // Web Audio Synthesizer
+  let audioCtx = null;
+  function tone(freq, endFreq, dur, type = 'sawtooth', vol = 0.14) {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, audioCtx.currentTime + dur);
+      g.gain.setValueAtTime(vol, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + dur);
+    } catch {}
+  }
+
+  function showToast(text, color = '#fff') {
+    const t = $('toast');
+    t.textContent = text;
+    t.style.color = color;
+    t.style.opacity = '1';
+    t.style.transform = 'translate(-50%, -62%)';
+    clearTimeout(showToast._id);
+    showToast._id = setTimeout(() => {
+      t.style.opacity = '0';
+      t.style.transform = 'translate(-50%, -44%)';
+    }, 620);
+  }
+
+  function buzz(pattern) {
+    try { navigator.vibrate?.(pattern); } catch {}
+  }
+
+  // Camera
+  let camStream = null;
+  async function startCamera() {
+    stopCamera();
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      cam.srcObject = camStream;
+      cam.classList.toggle('mirror', facingMode === 'user');
+      cam.style.display = 'block';
+      await cam.play();
+    } catch {
+      cam.style.display = 'none';
+    }
+  }
+  function stopCamera() {
+    if (camStream) {
+      camStream.getTracks().forEach((t) => t.stop());
+      camStream = null;
+    }
+    cam.style.display = 'none';
+  }
+
+  // FaceDetector (Chrome/Android) + lightweight motion/skin tracker fallback
+  const nativeFaceDetector = 'FaceDetector' in window ? new window.FaceDetector({ fastMode: true, maxDetectedFaces: 3 }) : null;
+  let lastDetectAt = 0;
+
+  async function detectTarget(now) {
+    if (cam.readyState < 2 || now - lastDetectAt < 75) return;
+    lastDetectAt = now;
+
+    // Try native FaceDetector first for crisp face locks
+    if (nativeFaceDetector) {
+      try {
+        const faces = await nativeFaceDetector.detect(cam);
+        if (faces && faces.length > 0) {
+          // Pick face closest to screen center
+          const vw = cam.videoWidth || 1, vh = cam.videoHeight || 1;
+          let best = null, bestDist = 999;
+          for (const f of faces) {
+            const b = f.boundingBox;
+            let cx = (b.x + b.width / 2) / vw;
+            const cy = (b.y + b.height / 2) / vh;
+            if (facingMode === 'user') cx = 1 - cx;
+            const dist = Math.hypot(cx - 0.5, cy - 0.5);
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = {
+                x: cx, y: cy,
+                w: b.width / vw, h: b.height / vh,
+                zone: dist < 0.24 ? 'head' : 'body',
+                source: 'face',
+                locked: dist < 0.26,
+              };
+            }
+          }
+          if (best) {
+            lockTarget = best;
+            return;
+          }
+        }
+      } catch {}
+    }
+
+    // Fallback: ultra-light 160x120 motion + center lock detector
+    offCtx.drawImage(cam, 0, 0, 160, 120);
+    const frame = offCtx.getImageData(0, 0, 160, 120).data;
+    if (prevFrame) {
+      let sumX = 0, sumY = 0, count = 0;
+      for (let y = 16; y < 104; y += 2) {
+        for (let x = 20; x < 140; x += 2) {
+          const i = (y * 160 + x) * 4;
+          const diff = Math.abs(frame[i] - prevFrame[i]) + Math.abs(frame[i+1] - prevFrame[i+1]) + Math.abs(frame[i+2] - prevFrame[i+2]);
+          if (diff > 58) {
+            sumX += facingMode === 'user' ? (160 - x) : x;
+            sumY += y;
+            count++;
+          }
+        }
+      }
+      if (count > 24) {
+        const cx = sumX / count / 160;
+        const cy = sumY / count / 120;
+        const dist = Math.hypot(cx - 0.5, cy - 0.5);
+        lockTarget = {
+          x: cx, y: cy, w: 0.22, h: 0.28,
+          zone: cy < 0.48 && dist < 0.2 ? 'head' : 'body',
+          source: 'motion',
+          locked: dist < 0.24,
+        };
+      } else {
+        // Fallback soft center target reticle for aiming
+        lockTarget = {
+          x: 0.5, y: 0.48, w: 0.2, h: 0.26,
+          zone: 'body',
+          source: 'reticle',
+          locked: false,
+        };
+      }
+    }
+    prevFrame = new Uint8ClampedArray(frame);
+  }
+
+  // Render FX canvas (AR reticle, lock bracket, laser beams)
+  function resizeFx() {
+    fx.width = window.innerWidth * devicePixelRatio;
+    fx.height = window.innerHeight * devicePixelRatio;
+    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  }
+  window.addEventListener('resize', resizeFx);
+  resizeFx();
+
+  function renderLoop(now) {
+    requestAnimationFrame(renderLoop);
+    if ($('hud').classList.contains('hidden')) return;
+
+    detectTarget(now);
+    const W = window.innerWidth, H = window.innerHeight;
+    ctx.clearRect(0, 0, W, H);
+
+    // Center tactical crosshair
+    const cx = W / 2, cy = H / 2;
+    const isLocked = lockTarget && lockTarget.locked;
+    const retColor = isLocked ? '#ff3b5c' : '#2dd4ea';
+
+    ctx.strokeStyle = retColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, isLocked ? 28 : 34, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Crosshair ticks
+    const tick = 10;
+    ctx.beginPath();
+    ctx.moveTo(cx - 44, cy); ctx.lineTo(cx - 44 + tick, cy);
+    ctx.moveTo(cx + 44 - tick, cy); ctx.lineTo(cx + 44, cy);
+    ctx.moveTo(cx, cy - 44); ctx.lineTo(cx, cy - 44 + tick);
+    ctx.moveTo(cx, cy + 44 - tick); ctx.lineTo(cx, cy + 44);
+    ctx.stroke();
+
+    // Target lock bracket
+    if (lockTarget && lockTarget.source !== 'reticle') {
+      const tx = lockTarget.x * W;
+      const ty = lockTarget.y * H;
+      const bw = Math.max(72, lockTarget.w * W);
+      const bh = Math.max(88, lockTarget.h * H);
+      const x0 = tx - bw / 2, y0 = ty - bh / 2;
+      const c = 16;
+
+      ctx.strokeStyle = isLocked ? '#ff3b5c' : '#ffb020';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      // 4 corner brackets
+      ctx.moveTo(x0, y0 + c); ctx.lineTo(x0, y0); ctx.lineTo(x0 + c, y0);
+      ctx.moveTo(x0 + bw - c, y0); ctx.lineTo(x0 + bw, y0); ctx.lineTo(x0 + bw, y0 + c);
+      ctx.moveTo(x0, y0 + bh - c); ctx.lineTo(x0, y0 + bh); ctx.lineTo(x0 + c, y0 + bh);
+      ctx.moveTo(x0 + bw - c, y0 + bh); ctx.lineTo(x0 + bw, y0 + bh); ctx.lineTo(x0 + bw, y0 + bh - c);
+      ctx.stroke();
+
+      ctx.fillStyle = isLocked ? '#ff3b5c' : '#ffb020';
+      ctx.font = 'bold 11px ui-monospace, monospace';
+      ctx.fillText(
+        (lockTarget.source === 'face' ? 'FACE ' : 'TARGET ') +
+        (isLocked ? `LOCK · ${lockTarget.zone.toUpperCase()}` : 'TRACKING'),
+        x0, Math.max(18, y0 - 8)
+      );
+
+      if (isLocked && now - lastLockSound > 1100) {
+        lastLockSound = now;
+        tone(980, 1320, 0.06, 'sine', 0.05);
+      }
+    }
+
+    $('fireBtn').classList.toggle('locked', Boolean(isLocked));
+    $('lockStatus').textContent = isLocked
+      ? `LOCKED: ${lockTarget.zone.toUpperCase()}`
+      : (pingMs !== null && !isSolo ? `SCANNING · ${pingMs}ms` : 'SCANNING…');
+    $('lockStatus').style.color = isLocked ? '#ff3b5c' : '#8aa2ad';
+
+    // Laser beam FX
+    if (activeBeam && now < activeBeam.expiresAt) {
+      const alpha = Math.max(0, (activeBeam.expiresAt - now) / 220);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = activeBeam.color;
+      ctx.shadowColor = activeBeam.color;
+      ctx.shadowBlur = 22;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(cx, H - 64);
+      ctx.lineTo(activeBeam.toX, activeBeam.toY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      if (activeBeam.hit) {
+        const s = 18;
+        ctx.strokeStyle = '#ffb020';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(activeBeam.toX - s, activeBeam.toY - s);
+        ctx.lineTo(activeBeam.toX + s, activeBeam.toY + s);
+        ctx.moveTo(activeBeam.toX + s, activeBeam.toY - s);
+        ctx.lineTo(activeBeam.toX - s, activeBeam.toY + s);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+  requestAnimationFrame(renderLoop);
+
+  // Ammo UI
+  function renderAmmo() {
+    const row = $('ammoRow');
+    row.innerHTML = '';
+    for (let i = 0; i < MAX_AMMO; i++) {
+      const c = document.createElement('div');
+      c.className = 'cell' + (i >= ammo ? ' empty' : '');
+      row.appendChild(c);
+    }
+    $('reloadBtn').innerHTML = reloading
+      ? 'RELOAD<br><span style="font-size:10px;color:var(--amber)">…</span>'
+      : `RELOAD<br><span style="font-size:10px;color:var(--muted)">${ammo} / ${MAX_AMMO}</span>`;
+  }
+
+  function reload() {
+    if (reloading || ammo === MAX_AMMO) return;
+    reloading = true;
+    renderAmmo();
+    tone(260, 520, 0.2, 'triangle', 0.1);
+    setTimeout(() => {
+      ammo = MAX_AMMO;
+      reloading = false;
+      renderAmmo();
+    }, 900);
+  }
+
+  function fireShot() {
+    if (reloading) return;
+    if (ammo <= 0) {
+      showToast('RELOAD!', '#ffb020');
+      reload();
+      return;
+    }
+    ammo--;
+    renderAmmo();
+
+    const W = window.innerWidth, H = window.innerHeight;
+    const isLocked = Boolean(lockTarget && lockTarget.locked);
+    const zone = isLocked ? lockTarget.zone : 'miss';
+    const toX = isLocked ? lockTarget.x * W : W / 2;
+    const toY = isLocked ? lockTarget.y * H : H * 0.44;
+
+    activeBeam = { toX, toY, color: myColor, hit: isLocked, expiresAt: performance.now() + 220 };
+    tone(isLocked ? 880 : 620, 120, 0.16, 'sawtooth', 0.14);
+    buzz(isLocked ? [45] : [20]);
+
+    if (isSolo) {
+      // In solo mode, even center reticle hits for easy testing
+      const dmg = isLocked ? (zone === 'head' ? 30 : 18) : 12;
+      soloHp[1] = Math.max(0, soloHp[1] - dmg);
+      showToast(isLocked && zone === 'head' ? `-${dmg} HEADSHOT!` : `-${dmg} HIT`, isLocked ? '#ffb020' : '#2dd4ea');
+      updateHudHp(soloHp[0], soloHp[1], 'YOU', 'TARGET');
+      if (soloHp[1] <= 0) {
+        clearInterval(soloTimer);
+        showEnd('You Won!', 'Solo AR test complete — target neutralized.');
+      }
+      return;
+    }
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'shoot', locked: isLocked || zone !== 'miss', zone }));
+    }
+  }
+
+  function activateShield() {
+    const now = Date.now();
+    if (now < shieldReadyAt) return;
+    shieldReadyAt = now + 8000;
+    tone(220, 440, 0.25, 'sine', 0.12);
+    $('shieldTint').style.opacity = '1';
+    setTimeout(() => ($('shieldTint').style.opacity = '0'), 2200);
+    if (!isSolo && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'shield' }));
+    }
+    const tick = setInterval(() => {
+      const left = Math.ceil((shieldReadyAt - Date.now()) / 1000);
+      if (left <= 0) {
+        clearInterval(tick);
+        $('shieldBtn').disabled = false;
+        $('shieldBtn').innerHTML = 'SHIELD<br><span style="font-size:10px;color:var(--muted)">READY</span>';
+      } else {
+        $('shieldBtn').disabled = true;
+        $('shieldBtn').innerHTML = `SHIELD<br><span style="font-size:10px;color:var(--amber)">${left}s</span>`;
+      }
+    }, 250);
+  }
+
+  function updateHudHp(meHp, opHp, meName, opName) {
+    $('p0Name').textContent = meName.toUpperCase();
+    $('p1Name').textContent = opName.toUpperCase();
+    $('p0Hp').textContent = meHp;
+    $('p1Hp').textContent = opHp;
+    $('p0Bar').style.width = `${meHp}%`;
+    $('p1Bar').style.width = `${opHp}%`;
+  }
+
+  function showEnd(title, sub) {
+    $('winnerTitle').textContent = title;
+    $('winnerSub').textContent = sub;
+    $('endOverlay').classList.remove('hidden');
+  }
+
+  function enterGameHud() {
+    $('lobbyOverlay').classList.add('hidden');
+    $('waitOverlay').classList.add('hidden');
+    $('endOverlay').classList.add('hidden');
+    $('hud').classList.remove('hidden');
+    ammo = MAX_AMMO;
+    reloading = false;
+    renderAmmo();
+    startCamera();
+  }
+
+  // WebSocket setup
+  function connectWs() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.onopen = () => {
+      $('connPill').textContent = '● ONLINE';
+      $('connPill').style.color = '#38f29c';
+      ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
+    };
+    ws.onclose = () => {
+      $('connPill').textContent = '● OFFLINE';
+      $('connPill').style.color = '#ff3b5c';
+      setTimeout(connectWs, 2000);
+    };
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'pong') {
+        pingMs = Math.round(Date.now() - msg.t);
+        setTimeout(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
+        }, 4000);
+        return;
+      }
+      if (msg.type === 'error') {
+        $('lobbyErr').textContent = msg.message;
+        return;
+      }
+      if (msg.type === 'joined') {
+        myIndex = msg.index;
+        room = msg.room;
+        isSolo = false;
+        $('lobbyErr').textContent = '';
+        if (room.phase === 'waiting') {
+          $('waitCode').textContent = room.code;
+          $('lobbyOverlay').classList.add('hidden');
+          $('waitOverlay').classList.remove('hidden');
+        }
+        return;
+      }
+      if (msg.type === 'tick') {
+        $('timerVal').textContent = msg.timeLeft;
+        return;
+      }
+      if (msg.type === 'state') {
+        room = msg.room;
+        const me = room.players[myIndex];
+        const op = room.players[myIndex === 0 ? 1 : 0];
+        if (room.phase === 'playing') {
+          if ($('hud').classList.contains('hidden')) enterGameHud();
+          $('roomTag').textContent = room.code;
+          $('timerVal').textContent = room.timeLeft;
+          if (me && op) updateHudHp(me.hp, op.hp, me.name, op.name);
+        } else if (room.phase === 'ended') {
+          const won = room.winner === myIndex;
+          const draw = room.winner === 'draw';
+          showEnd(
+            draw ? 'Draw!' : won ? 'Victory!' : 'Defeated',
+            me && op ? `${me.name}: ${me.hp} HP · ${op.name}: ${op.hp} HP` : ''
+          );
+          const readyCount = room.players.filter((p) => p?.rematchReady).length;
+          $('rematchBtn').textContent = me?.rematchReady
+            ? `Waiting for Opponent (${readyCount}/2)`
+            : readyCount > 0 ? 'Accept Rematch' : 'Rematch';
+        }
+        return;
+      }
+      if (msg.type === 'hit_event') {
+        if (msg.target === myIndex) {
+          if (msg.blocked) {
+            showToast('SHIELDED!', '#2dd4ea');
+          } else if (msg.dmg > 0) {
+            $('hitFlash').style.opacity = '1';
+            setTimeout(() => ($('hitFlash').style.opacity = '0'), 180);
+            buzz([90, 40, 120]);
+            tone(180, 70, 0.22, 'sawtooth', 0.18);
+            showToast(`-${msg.dmg} HIT`, '#ff3b5c');
+          }
+        } else if (msg.by === myIndex) {
+          if (msg.blocked) showToast('BLOCKED', '#2dd4ea');
+          else if (msg.dmg > 0) showToast(msg.zone === 'head' ? `-${msg.dmg} HEADSHOT!` : `-${msg.dmg}`, '#ffb020');
+        }
+      }
+    };
+  }
+  connectWs();
+
+  // UI Events
+  $('tabCreate').onclick = () => {
+    mode = 'create';
+    $('tabCreate').classList.add('active');
+    $('tabJoin').classList.remove('active');
+    $('joinBox').classList.add('hidden');
+    $('startOnlineBtn').textContent = 'Create PvP Room';
+  };
+  $('tabJoin').onclick = () => {
+    mode = 'join';
+    $('tabJoin').classList.add('active');
+    $('tabCreate').classList.remove('active');
+    $('joinBox').classList.remove('hidden');
+    $('startOnlineBtn').textContent = 'Join PvP Room';
+  };
+
+  $('startOnlineBtn').onclick = () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      $('lobbyErr').textContent = 'Connecting to server… try again in a second.';
+      return;
+    }
+    const name = $('nameInput').value.trim() || 'Player';
+    if (mode === 'create') {
+      ws.send(JSON.stringify({ type: 'create', name, color: myColor }));
+    } else {
+      const code = $('codeInput').value.trim().toUpperCase();
+      if (code.length < 4) { $('lobbyErr').textContent = 'Enter a 4-character room code.'; return; }
+      ws.send(JSON.stringify({ type: 'join', code, name, color: myColor }));
+    }
+  };
+
+  $('soloBtn').onclick = () => {
+    isSolo = true;
+    soloHp = [100, 100];
+    soloTime = 90;
+    $('roomTag').textContent = 'SOLO';
+    $('timerVal').textContent = soloTime;
+    updateHudHp(100, 100, $('nameInput').value.trim() || 'YOU', 'TARGET');
+    enterGameHud();
+    clearInterval(soloTimer);
+    soloTimer = setInterval(() => {
+      soloTime = Math.max(0, soloTime - 1);
+      $('timerVal').textContent = soloTime;
+      if (soloTime <= 0) {
+        clearInterval(soloTimer);
+        showEnd('Time Up', `Target HP left: ${soloHp[1]}`);
+      }
+    }, 1000);
+  };
+
+  $('copyCodeBtn').onclick = async () => {
+    try { await navigator.clipboard.writeText($('waitCode').textContent); } catch {}
+    $('copyCodeBtn').textContent = 'Copied!';
+    setTimeout(() => ($('copyCodeBtn').textContent = 'Copy Room Code'), 1500);
+  };
+
+  $('cancelWaitBtn').onclick = () => {
+    ws?.send(JSON.stringify({ type: 'leave' }));
+    $('waitOverlay').classList.add('hidden');
+    $('lobbyOverlay').classList.remove('hidden');
+  };
+
+  $('fireBtn').onclick = fireShot;
+  $('reloadBtn').onclick = reload;
+  $('shieldBtn').onclick = activateShield;
+  $('flipBtn').onclick = () => {
+    facingMode = facingMode === 'environment' ? 'user' : 'environment';
+    startCamera();
+  };
+  $('quitBtn').onclick = () => {
+    clearInterval(soloTimer);
+    ws?.send(JSON.stringify({ type: 'leave' }));
+    stopCamera();
+    $('hud').classList.add('hidden');
+    $('lobbyOverlay').classList.remove('hidden');
+  };
+  $('rematchBtn').onclick = () => {
+    if (isSolo) $('soloBtn').click();
+    else ws?.send(JSON.stringify({ type: 'rematch' }));
+  };
+  $('homeBtn').onclick = () => {
+    clearInterval(soloTimer);
+    ws?.send(JSON.stringify({ type: 'leave' }));
+    stopCamera();
+    $('endOverlay').classList.add('hidden');
+    $('hud').classList.add('hidden');
+    $('lobbyOverlay').classList.remove('hidden');
+  };
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "ar-laser-tag-pvp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight real-time AR Face/Body PvP Laser-Tag web game with WebSocket multiplayer",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
