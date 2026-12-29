@@ -4,8 +4,8 @@ const path = require('path');
 const { WebSocketServer, WebSocket } = require('ws');
 
 const PORT = Number(process.env.PORT || 8080);
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const MAX_HP = 100;
+const PUBLIC_DIR = fs.existsSync(path.join(__dirname, 'public', 'index.html')) ? path.join(__dirname, 'public') : __dirname;
+const MAX_HP = 200;
 const ROUND_SECONDS = 90;
 
 const rooms = new Map();
@@ -37,6 +37,7 @@ function snapshot(room) {
   return {
     code: room.code,
     phase: room.phase,
+    maxHp: MAX_HP,
     timeLeft: room.timeLeft,
     winner: room.winner,
     players: room.players.map((p) =>
@@ -272,7 +273,7 @@ wss.on('connection', (ws) => {
         if (target.shieldActive && now < target.shieldUntil) {
           blocked = true;
         } else {
-          dmg = zone === 'head' ? 30 : 18;
+          dmg = zone === 'head' ? 18 : 10;
           target.hp = Math.max(0, target.hp - dmg);
           target.lastHitAt = now;
         }

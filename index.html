@@ -189,7 +189,7 @@
     <div>
       <div class="hudTop">
         <div class="hpCard">
-          <div class="hpRow"><span id="p0Name">YOU</span><span id="p0Hp" class="mono">100</span></div>
+          <div class="hpRow"><span id="p0Name">YOU</span><span id="p0Hp" class="mono">200</span></div>
           <div class="hpTrack"><div id="p0Bar" class="hpFill" style="width:100%; background:var(--cyan)"></div></div>
         </div>
         <div class="timerBadge">
@@ -197,7 +197,7 @@
           <div id="roomTag" class="timerSub mono">SOLO</div>
         </div>
         <div class="hpCard">
-          <div class="hpRow"><span id="p1Name">TARGET</span><span id="p1Hp" class="mono">100</span></div>
+          <div class="hpRow"><span id="p1Name">TARGET</span><span id="p1Hp" class="mono">200</span></div>
           <div class="hpTrack"><div id="p1Bar" class="hpFill" style="width:100%; background:var(--red)"></div></div>
         </div>
       </div>
@@ -290,10 +290,11 @@
 
   // Combat state
   const MAX_AMMO = 6;
+  let maxHp = 200;
   let ammo = MAX_AMMO;
   let reloading = false;
   let shieldReadyAt = 0;
-  let soloHp = [100, 100];
+  let soloHp = [200, 200];
   let soloTime = 90;
   let soloTimer = null;
 
@@ -626,7 +627,7 @@
 
     if (isSolo) {
       // In solo mode, even center reticle hits for easy testing
-      const dmg = isLocked ? (zone === 'head' ? 30 : 18) : 12;
+      const dmg = isLocked ? (zone === 'head' ? 18 : 10) : 6;
       soloHp[1] = Math.max(0, soloHp[1] - dmg);
       showToast(isLocked && zone === 'head' ? `-${dmg} HEADSHOT!` : `-${dmg} HIT`, isLocked ? '#ffb020' : '#2dd4ea');
       updateHudHp(soloHp[0], soloHp[1], 'YOU', 'TARGET');
@@ -670,8 +671,8 @@
     $('p1Name').textContent = opName.toUpperCase();
     $('p0Hp').textContent = meHp;
     $('p1Hp').textContent = opHp;
-    $('p0Bar').style.width = `${meHp}%`;
-    $('p1Bar').style.width = `${opHp}%`;
+    $('p0Bar').style.width = `${Math.max(0, Math.min(100, (meHp / maxHp) * 100))}%`;
+    $('p1Bar').style.width = `${Math.max(0, Math.min(100, (opHp / maxHp) * 100))}%`;
   }
 
   function showEnd(title, sub) {
@@ -687,8 +688,13 @@
     $('hud').classList.remove('hidden');
     ammo = MAX_AMMO;
     reloading = false;
+    shieldReadyAt = 0;
+    $('shieldBtn').disabled = false;
+    $('shieldBtn').innerHTML = 'SHIELD<br><span style="font-size:10px;color:var(--muted)">READY</span>';
+    $('shieldTint').style.opacity = '0';
+    $('rematchBtn').disabled = false;
     renderAmmo();
-    startCamera();
+    if (!camStream) startCamera();
   }
 
   // WebSocket setup
@@ -738,8 +744,11 @@
         room = msg.room;
         const me = room.players[myIndex];
         const op = room.players[myIndex === 0 ? 1 : 0];
+        if (room.maxHp) maxHp = room.maxHp;
         if (room.phase === 'playing') {
-          if ($('hud').classList.contains('hidden')) enterGameHud();
+          if ($('hud').classList.contains('hidden') || !$('endOverlay').classList.contains('hidden')) {
+            enterGameHud();
+          }
           $('roomTag').textContent = room.code;
           $('timerVal').textContent = room.timeLeft;
           if (me && op) updateHudHp(me.hp, op.hp, me.name, op.name);
@@ -751,6 +760,7 @@
             me && op ? `${me.name}: ${me.hp} HP · ${op.name}: ${op.hp} HP` : ''
           );
           const readyCount = room.players.filter((p) => p?.rematchReady).length;
+          $('rematchBtn').disabled = Boolean(me?.rematchReady);
           $('rematchBtn').textContent = me?.rematchReady
             ? `Waiting for Opponent (${readyCount}/2)`
             : readyCount > 0 ? 'Accept Rematch' : 'Rematch';
@@ -810,11 +820,12 @@
 
   $('soloBtn').onclick = () => {
     isSolo = true;
-    soloHp = [100, 100];
+    soloHp = [200, 200];
+    maxHp = 200;
     soloTime = 90;
     $('roomTag').textContent = 'SOLO';
     $('timerVal').textContent = soloTime;
-    updateHudHp(100, 100, $('nameInput').value.trim() || 'YOU', 'TARGET');
+    updateHudHp(200, 200, $('nameInput').value.trim() || 'YOU', 'TARGET');
     enterGameHud();
     clearInterval(soloTimer);
     soloTimer = setInterval(() => {
@@ -854,8 +865,13 @@
     $('lobbyOverlay').classList.remove('hidden');
   };
   $('rematchBtn').onclick = () => {
-    if (isSolo) $('soloBtn').click();
-    else ws?.send(JSON.stringify({ type: 'rematch' }));
+    if (isSolo) {
+      $('soloBtn').click();
+    } else if (ws && ws.readyState === WebSocket.OPEN) {
+      $('rematchBtn').disabled = true;
+      $('rematchBtn').textContent = 'Starting rematch…';
+      ws.send(JSON.stringify({ type: 'rematch' }));
+    }
   };
   $('homeBtn').onclick = () => {
     clearInterval(soloTimer);
