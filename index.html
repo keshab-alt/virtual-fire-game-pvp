@@ -57,7 +57,7 @@
   .overlay {
     position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column;
     align-items: center; justify-content: center; padding: 20px;
-    background: rgba(7, 11, 15, 0.92); backdrop-filter: blur(8px);
+    background: rgba(7, 11, 15, 0.92); 
     overflow-y: auto;
   }
   .hidden { display: none !important; }
@@ -113,7 +113,7 @@
   .hudTop { display: flex; gap: 10px; align-items: stretch; }
   .hpCard {
     flex: 1; background: rgba(7, 11, 15, 0.72); border: 1px solid rgba(255,255,255,0.12);
-    border-radius: 12px; padding: 8px 10px; backdrop-filter: blur(4px);
+    border-radius: 12px; padding: 8px 10px; /* blur removed for smooth 60fps over live video */
   }
   .hpRow { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; margin-bottom: 5px; }
   .hpTrack { height: 8px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
@@ -148,7 +148,7 @@
   .sideAction {
     flex: 1; height: 58px; border-radius: 16px; border: 1px solid var(--line);
     background: rgba(7, 11, 15, 0.8); color: var(--text); font-weight: 800; font-size: 12px;
-    letter-spacing: 0.06em; cursor: pointer; backdrop-filter: blur(4px);
+    letter-spacing: 0.06em; cursor: pointer; /* blur removed for smooth 60fps over live video */
   }
   .sideAction:disabled { opacity: 0.45; }
   #fireBtn {
@@ -173,6 +173,8 @@
     opacity: 0; transition: opacity 150ms ease, transform 250ms ease;
   }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js" defer></script>
 </head>
 <body>
   <div id="stage">
@@ -309,7 +311,7 @@
   const fx = document.getElementById('fx');
   const ctx = fx.getContext('2d');
   const off = document.createElement('canvas');
-  off.width = 160; off.height = 120;
+  off.width = 256; off.height = 192;
   const offCtx = off.getContext('2d', { willReadFrequently: true });
 
   const $ = (id) => document.getElementById(id);
@@ -370,7 +372,7 @@
     stopCamera();
     try {
       camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: { facingMode, width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
       cam.srcObject = camStream;
@@ -389,91 +391,147 @@
     cam.style.display = 'none';
   }
 
-  // FaceDetector (Chrome/Android) + lightweight motion/skin tracker fallback
-  const nativeFaceDetector = 'FaceDetector' in window ? new window.FaceDetector({ fastMode: true, maxDetectedFaces: 3 }) : null;
+  // Lag-free AI Human Person Detector (256x192 offscreen + smooth lerp + lock hold)
+  let personModel = null;
+  let modelState = 'idle'; // idle | loading | ready | fallback
+  let detecting = false;
   let lastDetectAt = 0;
+  let lastSeenAt = 0;
+  let rawTarget = null; // latest AI detection (normalized 0..1)
+  const LOCK_HOLD_MS = 420;
+  const DETECT_INTERVAL_MS = 220;
+
+  const nativeFaceDetector = 'FaceDetector' in window
+    ? new window.FaceDetector({ fastMode: true, maxDetectedFaces: 2 })
+    : null;
+
+  async function ensurePersonModel() {
+    if (modelState !== 'idle') return;
+    modelState = 'loading';
+    try {
+      for (let i = 0; i < 40 && !window.cocoSsd; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      if (!window.cocoSsd) throw new Error('cocoSsd unavailable');
+      if (window.tf && window.tf.ready) await window.tf.ready();
+      personModel = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
+      modelState = 'ready';
+    } catch {
+      modelState = 'fallback';
+    }
+  }
 
   async function detectTarget(now) {
-    if (cam.readyState < 2 || now - lastDetectAt < 75) return;
-    lastDetectAt = now;
+    if (cam.readyState < 2 || detecting || now - lastDetectAt < DETECT_INTERVAL_MS) return;
+    if (modelState === 'idle') ensurePersonModel();
 
-    // Try native FaceDetector first for crisp face locks
-    if (nativeFaceDetector) {
-      try {
-        const faces = await nativeFaceDetector.detect(cam);
+    detecting = true;
+    lastDetectAt = now;
+    try {
+      // Draw tiny 256x192 snapshot so AI never stalls on full HD camera frames
+      offCtx.drawImage(cam, 0, 0, off.width, off.height);
+      const iw = off.width;
+      const ih = off.height;
+
+      if (modelState === 'ready' && personModel) {
+        const preds = await personModel.detect(off, 4, 0.48);
+        const people = preds.filter((p) => p.class === 'person');
+        if (people.length > 0) {
+          let best = null;
+          let bestDist = 999;
+          for (const p of people) {
+            const [bx, by, bw, bh] = p.bbox;
+            let cx = (bx + bw / 2) / iw;
+            const cy = (by + bh / 2) / ih;
+            if (facingMode === 'user') cx = 1 - cx;
+            const nw = bw / iw;
+            const nh = bh / ih;
+            const insideX = Math.abs(0.5 - cx) <= nw * 0.58;
+            const insideY = Math.abs(0.5 - cy) <= nh * 0.55;
+            const dist = Math.hypot(cx - 0.5, cy - 0.5);
+            if (dist < bestDist) {
+              bestDist = dist;
+              const relY = (0.5 - by / ih) / Math.max(0.05, nh);
+              best = {
+                x: cx, y: cy, w: nw, h: nh,
+                zone: insideX && insideY ? (relY < 0.28 ? 'head' : 'body') : 'body',
+                source: 'person',
+                locked: insideX && insideY,
+              };
+            }
+          }
+          if (best) {
+            rawTarget = best;
+            lastSeenAt = now;
+            return;
+          }
+        }
+        if (now - lastSeenAt > LOCK_HOLD_MS) rawTarget = null;
+        return;
+      }
+
+      if (nativeFaceDetector) {
+        const faces = await nativeFaceDetector.detect(off);
         if (faces && faces.length > 0) {
-          // Pick face closest to screen center
-          const vw = cam.videoWidth || 1, vh = cam.videoHeight || 1;
-          let best = null, bestDist = 999;
+          let best = null;
+          let bestDist = 999;
           for (const f of faces) {
             const b = f.boundingBox;
-            let cx = (b.x + b.width / 2) / vw;
-            const cy = (b.y + b.height / 2) / vh;
+            let cx = (b.x + b.width / 2) / iw;
+            const cy = (b.y + b.height / 2) / ih;
             if (facingMode === 'user') cx = 1 - cx;
             const dist = Math.hypot(cx - 0.5, cy - 0.5);
             if (dist < bestDist) {
               bestDist = dist;
               best = {
                 x: cx, y: cy,
-                w: b.width / vw, h: b.height / vh,
-                zone: dist < 0.24 ? 'head' : 'body',
+                w: b.width / iw, h: b.height / ih,
+                zone: 'head',
                 source: 'face',
                 locked: dist < 0.26,
               };
             }
           }
           if (best) {
-            lockTarget = best;
+            rawTarget = best;
+            lastSeenAt = now;
             return;
           }
         }
-      } catch {}
+        if (now - lastSeenAt > LOCK_HOLD_MS) rawTarget = null;
+      }
+    } catch {
+      // ignore transient camera frame errors
+    } finally {
+      detecting = false;
     }
+  }
 
-    // Fallback: ultra-light 160x120 motion + center lock detector
-    offCtx.drawImage(cam, 0, 0, 160, 120);
-    const frame = offCtx.getImageData(0, 0, 160, 120).data;
-    if (prevFrame) {
-      let sumX = 0, sumY = 0, count = 0;
-      for (let y = 16; y < 104; y += 2) {
-        for (let x = 20; x < 140; x += 2) {
-          const i = (y * 160 + x) * 4;
-          const diff = Math.abs(frame[i] - prevFrame[i]) + Math.abs(frame[i+1] - prevFrame[i+1]) + Math.abs(frame[i+2] - prevFrame[i+2]);
-          if (diff > 58) {
-            sumX += facingMode === 'user' ? (160 - x) : x;
-            sumY += y;
-            count++;
-          }
-        }
-      }
-      if (count > 24) {
-        const cx = sumX / count / 160;
-        const cy = sumY / count / 120;
-        const dist = Math.hypot(cx - 0.5, cy - 0.5);
-        lockTarget = {
-          x: cx, y: cy, w: 0.22, h: 0.28,
-          zone: cy < 0.48 && dist < 0.2 ? 'head' : 'body',
-          source: 'motion',
-          locked: dist < 0.24,
-        };
-      } else {
-        // Fallback soft center target reticle for aiming
-        lockTarget = {
-          x: 0.5, y: 0.48, w: 0.2, h: 0.26,
-          zone: 'body',
-          source: 'reticle',
-          locked: false,
-        };
-      }
+  function smoothTarget() {
+    if (!rawTarget) {
+      lockTarget = null;
+      return;
     }
-    prevFrame = new Uint8ClampedArray(frame);
+    if (!lockTarget) {
+      lockTarget = { ...rawTarget };
+      return;
+    }
+    const a = 0.28; // smooth glide factor
+    lockTarget.x += (rawTarget.x - lockTarget.x) * a;
+    lockTarget.y += (rawTarget.y - lockTarget.y) * a;
+    lockTarget.w += (rawTarget.w - lockTarget.w) * a;
+    lockTarget.h += (rawTarget.h - lockTarget.h) * a;
+    lockTarget.zone = rawTarget.zone;
+    lockTarget.source = rawTarget.source;
+    lockTarget.locked = rawTarget.locked;
   }
 
   // Render FX canvas (AR reticle, lock bracket, laser beams)
   function resizeFx() {
-    fx.width = window.innerWidth * devicePixelRatio;
-    fx.height = window.innerHeight * devicePixelRatio;
-    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    fx.width = Math.round(window.innerWidth * dpr);
+    fx.height = Math.round(window.innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   window.addEventListener('resize', resizeFx);
   resizeFx();
@@ -483,6 +541,7 @@
     if ($('hud').classList.contains('hidden')) return;
 
     detectTarget(now);
+    smoothTarget();
     const W = window.innerWidth, H = window.innerHeight;
     ctx.clearRect(0, 0, W, H);
 
@@ -525,11 +584,24 @@
       ctx.moveTo(x0 + bw - c, y0 + bh); ctx.lineTo(x0 + bw, y0 + bh); ctx.lineTo(x0 + bw, y0 + bh - c);
       ctx.stroke();
 
+      if (lockTarget.source === 'person') {
+        const headLineY = y0 + bh * 0.28;
+        ctx.save();
+        ctx.setLineDash([5, 5]);
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = isLocked && lockTarget.zone === 'head' ? '#ff3b5c' : 'rgba(255,255,255,0.45)';
+        ctx.beginPath();
+        ctx.moveTo(x0 + 6, headLineY);
+        ctx.lineTo(x0 + bw - 6, headLineY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.fillStyle = isLocked ? '#ff3b5c' : '#ffb020';
       ctx.font = 'bold 11px ui-monospace, monospace';
       ctx.fillText(
-        (lockTarget.source === 'face' ? 'FACE ' : 'TARGET ') +
-        (isLocked ? `LOCK · ${lockTarget.zone.toUpperCase()}` : 'TRACKING'),
+        (lockTarget.source === 'person' ? 'PERSON ' : 'FACE ') +
+        (isLocked ? `LOCK · ${lockTarget.zone.toUpperCase()}` : 'DETECTED'),
         x0, Math.max(18, y0 - 8)
       );
 
@@ -541,8 +613,10 @@
 
     $('fireBtn').classList.toggle('locked', Boolean(isLocked));
     $('lockStatus').textContent = isLocked
-      ? `LOCKED: ${lockTarget.zone.toUpperCase()}`
-      : (pingMs !== null && !isSolo ? `SCANNING · ${pingMs}ms` : 'SCANNING…');
+      ? `PERSON ${lockTarget.zone.toUpperCase()} LOCK`
+      : modelState === 'loading'
+        ? 'LOADING PERSON AI…'
+        : (pingMs !== null && !isSolo ? `AIM AT PERSON · ${pingMs}ms` : 'AIM AT PERSON');
     $('lockStatus').style.color = isLocked ? '#ff3b5c' : '#8aa2ad';
 
     // Laser beam FX
@@ -552,7 +626,7 @@
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = activeBeam.color;
       ctx.shadowColor = activeBeam.color;
-      ctx.shadowBlur = 22;
+      ctx.shadowBlur = 10;
       ctx.lineWidth = 7;
       ctx.beginPath();
       ctx.moveTo(cx, H - 64);
@@ -626,10 +700,13 @@
     buzz(isLocked ? [45] : [20]);
 
     if (isSolo) {
-      // In solo mode, even center reticle hits for easy testing
-      const dmg = isLocked ? (zone === 'head' ? 18 : 10) : 6;
+      if (!isLocked) {
+        showToast('AIM AT A PERSON', '#8aa2ad');
+        return;
+      }
+      const dmg = zone === 'head' ? 18 : 10;
       soloHp[1] = Math.max(0, soloHp[1] - dmg);
-      showToast(isLocked && zone === 'head' ? `-${dmg} HEADSHOT!` : `-${dmg} HIT`, isLocked ? '#ffb020' : '#2dd4ea');
+      showToast(zone === 'head' ? `-${dmg} HEADSHOT!` : `-${dmg} BODY HIT`, '#ffb020');
       updateHudHp(soloHp[0], soloHp[1], 'YOU', 'TARGET');
       if (soloHp[1] <= 0) {
         clearInterval(soloTimer);
